@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>KICKOFF! Soccer Card Game</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0;}
+  body{background:#052e16;font-family:system-ui,sans-serif;overflow-x:hidden;}
+  ::-webkit-scrollbar{width:4px;height:4px;}
+  ::-webkit-scrollbar-track{background:rgba(0,0,0,0.2);}
+  ::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.1);border-radius:2px;}
+  @keyframes fl{0%,100%{transform:translateY(0)}50%{transform:translateY(-10px)}}
+  @keyframes pop{0%{transform:scale(0.3);opacity:0}65%{transform:scale(1.15)}100%{transform:scale(1);opacity:1}}
+  @keyframes glow{0%,100%{opacity:1}50%{opacity:0.5}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const CARDS = {
+  shot:      {id:'shot',     name:'Shot',         type:'attack',  emoji:'⚽', col:'#ef4444', counters:['save','offside'],       desc:'Blocked by Save or Offside.',      n:8},
+  header:    {id:'header',   name:'Header',       type:'attack',  emoji:'🏃', col:'#f97316', counters:['clearance','offside'],  desc:'Blocked by Clearance or Offside.', n:5},
+  freekick:  {id:'freekick', name:'Free Kick',    type:'attack',  emoji:'🦵', col:'#ec4899', counters:['wall','offside'],       desc:'Blocked by Wall or Offside.',      n:4},
+  penalty:   {id:'penalty',  name:'Penalty',      type:'attack',  emoji:'🥅', col:'#b91c1c', counters:['pksave','offside'],     desc:'Blocked only by Penalty Save.',    n:2},
+  longshot:  {id:'longshot', name:'Long Shot',    type:'attack',  emoji:'🚀', col:'#7c3aed', counters:[],                      desc:'UNBLOCKABLE — always scores!',     n:2},
+  save:      {id:'save',     name:'Save',         type:'defense', emoji:'🧤', col:'#16a34a', blocks:['shot'],                  desc:'Blocks a Shot.',                   n:7},
+  clearance: {id:'clearance',name:'Clearance',    type:'defense', emoji:'🙅', col:'#0d9488', blocks:['header'],                desc:'Blocks a Header.',                 n:4},
+  wall:      {id:'wall',     name:'Wall',         type:'defense', emoji:'🧱', col:'#2563eb', blocks:['freekick'],              desc:'Blocks a Free Kick.',              n:4},
+  pksave:    {id:'pksave',   name:'Penalty Save', type:'defense', emoji:'🤸', col:'#6d28d9', blocks:['penalty'],               desc:'Blocks a Penalty.',                n:2},
+  offside:   {id:'offside',  name:'Offside',      type:'defense', emoji:'🚩', col:'#b45309', blocks:['shot','header','freekick','penalty','longshot'], desc:'Blocks ANY attack!', n:3},
+  yellow:    {id:'yellow',   name:'Yellow Card',  type:'event',   emoji:'🟨', col:'#ca8a04', desc:'CPU skips their next turn.',         n:4},
+  red:       {id:'red',      name:'Red Card',     type:'event',   emoji:'🟥', col:'#dc2626', desc:'CPU loses 2 cards & skips a turn.',  n:2},
+  injury:    {id:'injury',   name:'Injury',       type:'event',   emoji:'🩹', col:'#57534e', desc:'CPU must discard 1 card.',           n:3},
+  corner:    {id:'corner',   name:'Corner Kick',  type:'event',   emoji:'📐', col:'#0369a1', desc:'You draw 3 extra cards.',            n:3},
+  var:       {id:'var',      name:'VAR Review',   type:'event',   emoji:'📺', col:'#1e3a8a', desc:'Cancel the last goal scored!',       n:2},
+};
+
+const WIN = 5;
+
+function buildDeck(){let u=0;const d=[];Object.values(CARDS).forEach(c=>{for(let i=0;i<c.n;i++)d.push({...c,uid:u++});});return shuffle(d);}
+function shuffle(a){const b=[...a];for(let i=b.length-1;i>0;i--){const j=0|Math.random()*(i+1);[b[i],b[j]]=[b[j],b[i]];}return b;}
+function deal(deck,hand,n){const d=[...deck],h=[...hand];for(let i=0;i<n&&d.length;i++)h.push(d.shift());return{deck:d,hand:h};}
+const lg=(g,m)=>({...g,log:[...g.log.slice(-40),m]});
+function scoreGoal(g,who){
+  const pG=who==='player'?g.pG+1:g.pG,cG=who==='cpu'?g.cG+1:g.cG;
+  const msg=who==='player'?`🎉 GOAL! You score! ${pG}–${cG}`:`😤 CPU scores! ${pG}–${cG}`;
+  let ng=lg({...g,pG,cG,lastGoal:who,center:null,phase:'play',pending:null},msg);
+  if(pG>=WIN)return{...ng,winner:'player',busy:false};
+  if(cG>=WIN)return{...ng,winner:'cpu',busy:false};
+  return{...ng,busy:true};
+}
+function init(){
+  const d=buildDeck();
+  return{deck:d.slice(10),pH:d.slice(0,5),cH:d.slice(5,10),pG:0,cG:0,lastGoal:null,
+    turn:'player',phase:'play',pending:null,skipP:0,skipC:0,center:null,
+    log:['⚽ KICKOFF! First to 5 goals wins!','🃏 Your turn — draw 2, then play an Attack or Event card.'],
+    winner:null,busy:false};
+}
+
+function CardTile({card,onClick,glow,dim}){
+  const [h,setH]=useState(false);
+  return(
+    <div onMouseEnter={()=>setH(true)} onMouseLeave={()=>setH(false)} onClick={onClick}
+      style={{flexShrink:0,borderRadius:11,border:`2px solid ${glow?'#fbbf24':card.col}`,
+        background:glow?'rgba(251,191,36,0.15)':`linear-gradient(160deg,${card.col}30,${card.col}55)`,
+        padding:'0.42rem 0.28rem',minWidth:70,textAlign:'center',
+        cursor:onClick?'pointer':'default',transition:'transform 0.15s,box-shadow 0.15s',
+        transform:h&&onClick?'translateY(-8px)':'none',opacity:dim?0.25:1,
+        boxShadow:glow?'0 0 16px rgba(251,191,36,0.6)':h&&onClick?`0 6px 18px ${card.col}66`:'none'}}>
+      <div style={{fontSize:'1.9rem',lineHeight:1}}>{card.emoji}</div>
+      <div style={{fontSize:'0.6rem',fontWeight:800,color:'#fff',marginTop:3,lineHeight:1.2}}>{card.name}</div>
+      <div style={{fontSize:'0.52rem',fontWeight:700,color:card.col,marginTop:2,textTransform:'uppercase'}}>{card.type}</div>
+      {h&&<div style={{fontSize:'0.5rem',color:'rgba(255,255,255,0.5)',marginTop:3,lineHeight:1.3}}>{card.desc}</div>}
+    </div>
+  );
+}
+
+function App(){
+  const [screen,setScreen]=useState('menu');
+  const [G,setG]=useState(null);
+  const logRef=useRef(null);
+  useEffect(()=>{if(logRef.current)logRef.current.scrollTop=logRef.current.scrollHeight;},[G?.log]);
+
+  function go(g){setG(g);return g;}
+
+  function beginPlayerTurn(g){
+    if(g.winner){go(g);return;}
+    if(g.skipP>0){
+      const ng=lg({...g,skipP:g.skipP-1},'🟨 You skip your turn!');
+      go(ng);setTimeout(()=>beginCpuTurn(ng),1200);return;
+    }
+    const d=deal(g.deck,g.pH,2);
+    go(lg({...g,deck:d.deck,pH:d.hand,turn:'player',phase:'play',pending:null,center:null,busy:false},'🃏 Your turn! Drew 2 cards.'));
+  }
+
+  function beginCpuTurn(g){
+    if(g.winner)return;
+    if(g.skipC>0){
+      const ng=lg({...g,skipC:g.skipC-1},'🟨 CPU skips their turn!');
+      go(ng);setTimeout(()=>beginPlayerTurn(ng),1200);return;
+    }
+    const d=deal(g.deck,g.cH,2);
+    const ng=lg({...g,deck:d.deck,cH:d.hand,turn:'cpu',center:null,busy:true},'🤖 CPU draws 2 cards...');
+    go(ng);setTimeout(()=>cpuPickAndPlay(ng),900);
+  }
+
+  function cpuPickAndPlay(g){
+    const card=cpuChoose(g);
+    if(!card){const ng=lg({...g,busy:false},'🤖 CPU passes.');go(ng);setTimeout(()=>beginPlayerTurn(ng),800);return;}
+    const cH=g.cH.filter(c=>c.uid!==card.uid);
+    const ng=lg({...g,cH,center:card},`🤖 CPU plays ${card.emoji} ${card.name}!`);
+    go(ng);
+    if(card.type==='attack'){
+      setTimeout(()=>{
+        if(!card.counters.length){
+          const after=lg(ng,'🚀 Long Shot — UNBLOCKABLE! CPU scores!');
+          const wg=scoreGoal(after,'cpu');go(wg);
+          if(!wg.winner)setTimeout(()=>beginPlayerTurn(wg),2200);
+        } else {
+          go(lg({...ng,phase:'defend',pending:card,turn:'player',busy:false},`🛡️ Defend! Block the ${card.name} or concede.`));
+        }
+      },900);
+    } else {
+      const after=applyCpuEvent(ng,card);go(after);
+      setTimeout(()=>beginPlayerTurn(after),1200);
+    }
+  }
+
+  function cpuChoose(g){
+    const h=g.cH;
+    const lb=h.find(c=>c.id==='longshot');if(lb)return lb;
+    const varC=h.find(c=>c.id==='var');if(varC&&g.lastGoal==='player')return varC;
+    const atks=h.filter(c=>c.type==='attack');
+    for(const id of ['penalty','freekick','header','shot']){const f=atks.find(c=>c.id===id);if(f)return f;}
+    if(g.pG>g.cG){const rc=h.find(c=>c.id==='red');if(rc)return rc;}
+    if(g.pG>g.cG){const yc=h.find(c=>c.id==='yellow');if(yc)return yc;}
+    const inj=h.find(c=>c.id==='injury');if(inj&&g.pH.length>3)return inj;
+    const cor=h.find(c=>c.id==='corner');if(cor&&h.length<4)return cor;
+    if(atks.length)return atks[0];
+    return null;
+  }
+
+  function applyCpuEvent(g,card){
+    if(card.id==='yellow')return lg({...g,skipP:g.skipP+1},'🟨 Yellow Card! You skip your next turn!');
+    if(card.id==='red'){const pH=g.pH.length>=2?g.pH.slice(0,-2):[];return lg({...g,pH,skipP:g.skipP+1},'🟥 Red Card! You lose 2 cards & skip your next turn!');}
+    if(card.id==='injury'){const pH=g.pH.length>0?g.pH.slice(0,-1):g.pH;return lg({...g,pH},'🩹 Injury! You lose 1 card.');}
+    if(card.id==='corner'){const d=deal(g.deck,g.cH,3);return lg({...g,deck:d.deck,cH:d.hand},'📐 CPU Corner! CPU draws 3 cards.');}
+    if(card.id==='var'){
+      if(!g.lastGoal)return lg(g,'📺 CPU VAR — no goal to cancel!');
+      const pG=g.lastGoal==='player'?Math.max(0,g.pG-1):g.pG,cG=g.lastGoal==='cpu'?Math.max(0,g.cG-1):g.cG;
+      return lg({...g,pG,cG,lastGoal:null},'📺 VAR REVIEW! Last goal disallowed!');
+    }
+    return g;
+  }
+
+  function applyPlayerEvent(g,card){
+    if(card.id==='yellow')return lg({...g,skipC:g.skipC+1},'🟨 Yellow Card! CPU skips their next turn!');
+    if(card.id==='red'){const cH=g.cH.length>=2?g.cH.slice(0,-2):[];return lg({...g,cH,skipC:g.skipC+1},'🟥 Red Card! CPU loses 2 cards & skips next turn!');}
+    if(card.id==='injury'){const cH=g.cH.length>0?g.cH.slice(0,-1):g.cH;return lg({...g,cH},'🩹 Injury! CPU loses 1 card.');}
+    if(card.id==='corner'){const d=deal(g.deck,g.pH,3);return lg({...g,deck:d.deck,pH:d.hand},'📐 Corner Kick! You draw 3 extra cards!');}
+    if(card.id==='var'){
+      if(!g.lastGoal)return lg(g,'📺 VAR — no goal to cancel yet!');
+      const pG=g.lastGoal==='player'?Math.max(0,g.pG-1):g.pG,cG=g.lastGoal==='cpu'?Math.max(0,g.cG-1):g.cG;
+      return lg({...g,pG,cG,lastGoal:null},'📺 VAR REVIEW! Goal disallowed!');
+    }
+    return g;
+  }
+
+  function onCardClick(card){
+    if(!G||G.busy||G.winner)return;
+    if(G.phase==='defend'){
+      if(!G.pending)return;
+      if(!G.pending.counters.includes(card.id)){go(lg(G,`❌ ${card.name} can't block that! Need: ${G.pending.counters.map(id=>CARDS[id].name).join(' or ')}`));return;}
+      const pH=G.pH.filter(c=>c.uid!==card.uid);
+      const ng=lg({...G,pH,center:card,phase:'play',pending:null,busy:true},`🛡️ ${card.emoji} BLOCKED!`);
+      go(ng);setTimeout(()=>beginPlayerTurn(ng),1200);return;
+    }
+    if(G.phase!=='play'||G.turn!=='player')return;
+    if(card.type==='defense'){go(lg(G,'💡 Defense cards block attacks — they activate when CPU attacks you!'));return;}
+    const pH=G.pH.filter(c=>c.uid!==card.uid);
+    let ng=lg({...G,pH,center:card,busy:true},`You play ${card.emoji} ${card.name}!`);
+    if(card.type==='attack'){
+      go(ng);
+      if(!card.counters.length){
+        setTimeout(()=>{const after=lg(ng,'🚀 LONG SHOT — UNBLOCKABLE! You score!');const wg=scoreGoal(after,'player');go(wg);if(!wg.winner)setTimeout(()=>beginCpuTurn(wg),2200);},600);
+      } else {
+        setTimeout(()=>{
+          const def=ng.cH.find(c=>card.counters.includes(c.id));
+          if(def){const cH=ng.cH.filter(c=>c.uid!==def.uid);const bl=lg({...ng,cH,center:def},`🤖 CPU blocks with ${def.emoji} ${def.name}!`);go(bl);setTimeout(()=>beginCpuTurn(bl),1200);}
+          else{const after=lg(ng,'🎉 CPU has no defense — YOU SCORE!');const wg=scoreGoal(after,'player');go(wg);if(!wg.winner)setTimeout(()=>beginCpuTurn(wg),2200);}
+        },800);
+      }
+    } else {
+      ng=applyPlayerEvent(ng,card);go(ng);
+      setTimeout(()=>beginCpuTurn(ng),1000);
+    }
+  }
+
+  function concede(){
+    if(!G||G.phase!=='defend'||G.busy)return;
+    const ng=lg({...G,busy:true},'😔 Goal conceded...');
+    const wg=scoreGoal(ng,'cpu');go(wg);
+    if(!wg.winner)setTimeout(()=>beginPlayerTurn(wg),2200);
+  }
+
+  if(screen==='menu') return(
+    <div style={{minHeight:'100vh',background:'linear-gradient(160deg,#052e16,#0c1410)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',padding:'1.5rem',color:'#e5e7eb'}}>
+      <div style={{fontSize:'4rem',animation:'fl 2.5s ease-in-out infinite',marginBottom:'0.5rem'}}>⚽</div>
+      <h1 style={{fontSize:'3rem',fontWeight:900,color:'#fff',margin:'0 0 0.2rem',letterSpacing:'-1px'}}>KICKOFF!</h1>
+      <p style={{color:'#4ade80',fontSize:'0.75rem',letterSpacing:'0.25em',fontWeight:700,marginBottom:'1.75rem'}}>SOCCER CARD GAME</p>
+      <div style={{background:'rgba(255,255,255,0.04)',border:'1px solid rgba(255,255,255,0.08)',borderRadius:14,padding:'1.1rem',maxWidth:360,width:'100%',marginBottom:'1.5rem',fontSize:'0.82rem',lineHeight:1.9,color:'#9ca3af'}}>
+        <b style={{color:'#fff',display:'block',marginBottom:'0.25rem'}}>How to play</b>
+        🃏 Each turn: draw 2 cards, play 1 card.<br/>
+        ⚡ <b style={{color:'#ef4444'}}>Attack</b> — try to score. CPU must block or concede.<br/>
+        🛡️ <b style={{color:'#4ade80'}}>Defense</b> — blocks attacks when CPU strikes you.<br/>
+        🎭 <b style={{color:'#fbbf24'}}>Event</b> — yellow cards, corners, VAR, injuries.<br/>
+        🏆 <b style={{color:'#fff'}}>First to 5 goals wins!</b>
+      </div>
+      <button onClick={()=>{setG(init());setScreen('game');}}
+        style={{background:'linear-gradient(135deg,#15803d,#22c55e)',color:'#fff',fontWeight:900,fontSize:'1.1rem',padding:'0.85rem 3rem',borderRadius:12,border:'none',cursor:'pointer',letterSpacing:'0.04em'}}>
+        🏟️ KICK OFF!
+      </button>
+    </div>
+  );
+
+  if(!G)return null;
+  const {pH,cH,pG,cG,phase,pending,center,log:logs,winner,busy}=G;
+  const isDefend=phase==='defend';
+  const canAct=!busy&&!winner&&(G.turn==='player'||isDefend);
+  const dots=(n,c)=>[0,1,2,3,4].map(i=><div key={i} style={{width:13,height:13,borderRadius:'50%',background:i<n?c:'rgba(255,255,255,0.07)',border:`1px solid ${i<n?c:'rgba(255,255,255,0.05)'}`}}/>);
+  const lastLog=logs[logs.length-1]||'';
+  const showGoal=(lastLog.includes('GOAL')||lastLog.includes('scores'))&&!winner;
+  const forPlayer=lastLog.includes('You score');
+
+  return(
+    <div style={{minHeight:'100vh',background:'linear-gradient(160deg,#052e16,#0c1410)',color:'#e5e7eb',display:'flex',flexDirection:'column',userSelect:'none'}}>
+      {winner&&(
+        <div style={{position:'fixed',inset:0,zIndex:999,background:'rgba(0,0,0,0.92)',display:'flex',alignItems:'center',justifyContent:'center'}}>
+          <div style={{textAlign:'center',animation:'pop 0.5s ease-out',padding:'2rem',borderRadius:20,border:`2px solid ${winner==='player'?'#22c55e':'#ef4444'}`,background:'#0a1a0a',minWidth:260}}>
+            <div style={{fontSize:'4.5rem'}}>{winner==='player'?'🏆':'😔'}</div>
+            <div style={{fontSize:'2rem',fontWeight:900,color:winner==='player'?'#4ade80':'#f87171',marginTop:'0.25rem'}}>{winner==='player'?'YOU WIN!':'CPU WINS!'}</div>
+            <div style={{fontSize:'2rem',fontWeight:900,letterSpacing:'0.1em',margin:'0.6rem 0'}}>{pG} — {cG}</div>
+            <div style={{display:'flex',gap:'0.6rem',justifyContent:'center',marginTop:'1rem'}}>
+              <button onClick={()=>setG(init())} style={{background:'#16a34a',color:'#fff',fontWeight:900,fontSize:'0.9rem',padding:'0.6rem 1.4rem',borderRadius:10,border:'none',cursor:'pointer'}}>🔄 Rematch</button>
+              <button onClick={()=>setScreen('menu')} style={{background:'rgba(255,255,255,0.07)',color:'#9ca3af',padding:'0.6rem 1.1rem',borderRadius:10,border:'1px solid rgba(255,255,255,0.1)',cursor:'pointer',fontSize:'0.85rem'}}>🏠 Menu</button>
+            </div>
+          </div>
+        </div>
+      )}
+      {showGoal&&(
+        <div style={{position:'fixed',inset:0,zIndex:200,pointerEvents:'none',display:'flex',alignItems:'center',justifyContent:'center',background:'rgba(0,0,0,0.35)'}}>
+          <div style={{textAlign:'center',animation:'pop 0.4s ease-out'}}>
+            <div style={{fontSize:'5rem'}}>⚽</div>
+            <div style={{fontSize:'2.5rem',fontWeight:900,color:forPlayer?'#4ade80':'#f87171',textShadow:`0 0 40px ${forPlayer?'#22c55e':'#ef4444'}`}}>{forPlayer?'GOAL! 🎉':'CPU SCORES!'}</div>
+          </div>
+        </div>
+      )}
+      <div style={{background:'rgba(0,0,0,0.72)',borderBottom:'1px solid rgba(255,255,255,0.06)',padding:'0.55rem 1rem',display:'flex',alignItems:'center',justifyContent:'space-between',flexShrink:0}}>
+        <div style={{textAlign:'center'}}>
+          <div style={{fontSize:'0.58rem',color:'#374151',letterSpacing:'0.15em',textTransform:'uppercase',fontWeight:700}}>YOU</div>
+          <div style={{fontSize:'2.8rem',fontWeight:900,color:'#4ade80',lineHeight:1}}>{pG}</div>
+          <div style={{display:'flex',gap:3,marginTop:3}}>{dots(pG,'#22c55e')}</div>
+        </div>
+        <div style={{textAlign:'center'}}>
+          <div style={{fontSize:'0.95rem',fontWeight:900,color:'#1f2937'}}>VS</div>
+          <div style={{fontSize:'0.58rem',color:'#111827',marginTop:2}}>First to {WIN}</div>
+          <div style={{fontSize:'0.55rem',color:'#0a0a0a',marginTop:1}}>Deck: {G.deck.length}</div>
+        </div>
+        <div style={{textAlign:'center'}}>
+          <div style={{fontSize:'0.58rem',color:'#374151',letterSpacing:'0.15em',textTransform:'uppercase',fontWeight:700}}>CPU</div>
+          <div style={{fontSize:'2.8rem',fontWeight:900,color:'#f87171',lineHeight:1}}>{cG}</div>
+          <div style={{display:'flex',gap:3,marginTop:3,justifyContent:'flex-end'}}>{dots(cG,'#ef4444')}</div>
+        </div>
+      </div>
+      <div style={{display:'flex',gap:4,padding:'0.4rem',justifyContent:'center',background:'rgba(0,0,0,0.25)',borderBottom:'1px solid rgba(255,255,255,0.03)',flexShrink:0}}>
+        {cH.map((_,i)=><div key={i} style={{width:34,height:50,borderRadius:7,border:'1px solid rgba(239,68,68,0.18)',background:'linear-gradient(135deg,#1a1a2e,#0f0f18)',display:'flex',alignItems:'center',justifyContent:'center',color:'#1f2937',fontSize:'1rem'}}>🂠</div>)}
+        {cH.length===0&&<div style={{color:'#1f2937',fontSize:'0.7rem',padding:'0.5rem'}}>CPU hand empty</div>}
+      </div>
+      <div style={{flex:1,display:'flex',gap:'0.5rem',padding:'0.5rem',minHeight:0}}>
+        <div style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:'0.6rem'}}>
+          <div style={{background:isDefend?'rgba(251,191,36,0.1)':G.turn==='cpu'?'rgba(239,68,68,0.08)':'rgba(34,197,94,0.08)',border:`1px solid ${isDefend?'rgba(251,191,36,0.5)':G.turn==='cpu'?'rgba(239,68,68,0.3)':'rgba(34,197,94,0.3)'}`,borderRadius:20,padding:'0.3rem 0.85rem',fontSize:'0.72rem',fontWeight:700,textAlign:'center',color:isDefend?'#fbbf24':G.turn==='cpu'?'#f87171':'#4ade80',animation:isDefend?'glow 1s ease-in-out infinite':'none',maxWidth:260}}>
+            {isDefend?`🛡️ DEFEND vs ${pending?.name}! Block it or concede.`:busy&&G.turn==='cpu'?'🤖 CPU is making their move...':'⚡ Your turn — play an Attack or Event card'}
+          </div>
+          <div style={{width:112,height:155,borderRadius:14,border:`2px solid ${center?center.col:'rgba(255,255,255,0.06)'}`,background:center?`linear-gradient(160deg,${center.col}22,${center.col}44)`:'rgba(255,255,255,0.02)',display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',transition:'all 0.3s',boxShadow:center?`0 0 28px ${center.col}60`:'none'}}>
+            {center?(<><div style={{fontSize:'3.5rem',lineHeight:1}}>{center.emoji}</div><div style={{fontSize:'0.7rem',fontWeight:800,color:'#fff',marginTop:5,textAlign:'center',padding:'0 4px'}}>{center.name}</div><div style={{fontSize:'0.55rem',fontWeight:700,color:center.col,marginTop:3,textTransform:'uppercase'}}>{center.type}</div></>):<div style={{fontSize:'2.5rem',opacity:0.04}}>⚽</div>}
+          </div>
+          {isDefend&&pending&&(<div style={{background:'rgba(251,191,36,0.07)',border:'1px solid rgba(251,191,36,0.3)',borderRadius:10,padding:'0.35rem 0.7rem',textAlign:'center',maxWidth:220}}><div style={{fontSize:'0.68rem',color:'#fbbf24',fontWeight:700}}>Counter with: {pending.counters.map(id=>CARDS[id].name).join(' or ')}</div></div>)}
+          {isDefend&&<button onClick={concede} style={{background:'rgba(239,68,68,0.15)',border:'1px solid rgba(239,68,68,0.4)',color:'#f87171',padding:'0.35rem 1rem',borderRadius:8,cursor:'pointer',fontSize:'0.75rem',fontWeight:700}}>😔 Concede Goal</button>}
+        </div>
+        <div style={{width:145,display:'flex',flexDirection:'column',flexShrink:0}}>
+          <div style={{fontSize:'0.57rem',color:'#1f2937',textTransform:'uppercase',letterSpacing:'0.12em',fontWeight:700,marginBottom:'0.25rem'}}>📡 Commentary</div>
+          <div ref={logRef} style={{flex:1,overflowY:'auto',background:'rgba(0,0,0,0.4)',border:'1px solid rgba(255,255,255,0.04)',borderRadius:10,padding:'0.35rem 0.4rem',maxHeight:200}}>
+            {logs.slice(-15).map((l,i,a)=><div key={i} style={{fontSize:'0.62rem',color:i===a.length-1?'#d1d5db':'#2d3748',marginBottom:'0.25rem',lineHeight:1.4,borderBottom:i<a.length-1?'1px solid rgba(255,255,255,0.025)':'none',paddingBottom:'0.2rem'}}>{l}</div>)}
+          </div>
+          <button onClick={()=>setScreen('menu')} style={{marginTop:'0.4rem',background:'none',border:'1px solid rgba(255,255,255,0.06)',color:'#1f2937',fontSize:'0.58rem',padding:'0.25rem',borderRadius:6,cursor:'pointer'}}>🏠 Menu</button>
+        </div>
+      </div>
+      <div style={{background:'rgba(0,0,0,0.58)',borderTop:'1px solid rgba(255,255,255,0.05)',padding:'0.4rem 0.55rem 0.6rem',flexShrink:0}}>
+        <div style={{fontSize:'0.58rem',color:'#1f2937',textTransform:'uppercase',letterSpacing:'0.1em',marginBottom:'0.3rem'}}>
+          {isDefend?'👆 Highlighted cards are valid blocks':'Your Hand ('+pH.length+') — click Attack or Event to play'}
+        </div>
+        <div style={{display:'flex',gap:5,overflowX:'auto',paddingBottom:2,justifyContent:'center',flexWrap:'nowrap'}}>
+          {pH.map(card=>{
+            const isValidDef=isDefend&&pending&&pending.counters.includes(card.id);
+            const isInvalidDef=isDefend&&(!pending||!pending.counters.includes(card.id));
+            const isDefCard=card.type==='defense';
+            const dimmed=(!isDefend&&canAct&&isDefCard)||isInvalidDef;
+            const clickable=canAct&&(isDefend?isValidDef:!isDefCard);
+            return <CardTile key={card.uid} card={card} onClick={clickable?()=>onCardClick(card):undefined} glow={isValidDef} dim={dimmed}/>;
+          })}
+          {pH.length===0&&<div style={{color:'#374151',fontSize:'0.75rem',padding:'0.75rem'}}>Hand is empty</div>}
+        </div>
+        <div style={{display:'flex',gap:'1rem',marginTop:'0.35rem',justifyContent:'center'}}>
+          {[['#ef4444','Attack'],['#22c55e','Defense (reactive)'],['#fbbf24','Event']].map(([c,l])=>(
+            <div key={l} style={{display:'flex',alignItems:'center',gap:3,fontSize:'0.53rem',color:'#374151'}}>
+              <div style={{width:7,height:7,borderRadius:'50%',background:c,flexShrink:0}}/>{l}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
